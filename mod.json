@@ -1,0 +1,27 @@
+{
+    "geode": "6.1.0",
+    "gd": {
+        "win": "2.2091",
+        "android": "2.2091"
+    },
+    "version": "v1.0.0",
+    "id": "climon607.autolayout",
+    "name": "AutoLayout IA",
+    "developer": "climon607",
+    "description": "Genera layouts en el editor con ayuda de IA.",
+    "tags": ["editor"],
+    "settings": {
+        "api-key": {
+            "type": "string",
+            "name": "API key de Gemini",
+            "description": "Gratis en aistudio.google.com. Sin clave se usa el modo aleatorio.",
+            "default": ""
+        },
+        "model": {
+            "type": "string",
+            "name": "Modelo",
+            "description": "Cambialo si Google retira el modelo.",
+            "default": "gemini-3.5-flash-lite"
+        }
+    }
+}

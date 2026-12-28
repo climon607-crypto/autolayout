@@ -4,7 +4,7 @@
         "win": "2.2091",
         "android": "2.2091"
     },
-    "version": "v1.0.0",
+    "version": "v1.1.0",
     "id": "climon607.autolayout",
     "name": "AutoLayout IA",
     "developer": "climon607",
@@ -21,7 +21,7 @@
             "type": "string",
             "name": "Modelo",
             "description": "Cambialo si Google retira el modelo.",
-            "default": "gemini-3.5-flash-lite"
+            "default": "gemini-3.8-flash"
         }
     }
 }

@@ -18,6 +18,6 @@ Necesitas [Geode](https://geode-sdk.org/install) 6.1.0 o mas nuevo.
 No compartas tu API key ni la subas al repositorio.
 
 ## Limitaciones
-- Solo cubo y nave, velocidad normal.
+- Usa cubo, nave, bola, UFO, wave, robot, araña y swing; pads, orbes y velocidades 0.5x a 4x.
 - Las medidas de los obstaculos son estimadas: verifica el layout jugandolo.
 - Si ya hay objetos, el layout se agrega despues del ultimo.

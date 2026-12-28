@@ -10,6 +10,8 @@
 #include <cctype>
 #include <cmath>
 #include <random>
+#include <set>
+#include <tuple>
 
 using namespace geode::prelude;
 
@@ -63,6 +65,8 @@ int readInt(matjson::Value const& v, int fallback, int min, int max) {
     return std::clamp(static_cast<int>(v.asInt().unwrapOr(fallback)), min, max);
 }
 
+std::vector<Ref<GameObject>> lastLayout;
+
 // Construye el layout por columnas (1 columna = 1 bloque = 30 unidades)
 class Builder {
     LevelEditorLayer* m_editor;
@@ -73,8 +77,9 @@ class Builder {
 
     void put(int id, int col, float y, float rotation = 0.f) {
         // en el editor el suelo esta en y = 90
-        auto obj = m_editor->createObject(id, {m_startX + col * 30.f + 15.f, 90.f + y}, false);
+        auto obj = m_editor->createObject(id, {m_startX + col * 30.f + 15.f, 90.f + y}, true);
         if (!obj) return;
+        lastLayout.emplace_back(obj);
         if (rotation != 0.f) obj->setRotation(rotation);
         count++;
     }
@@ -102,6 +107,7 @@ public:
             m_startX = (static_cast<int>(maxX / 30.f) + 6) * 30.f;
             this->put(CUBE_PORTAL, 0, 45.f);
             this->put(NORMAL_GRAVITY, 1, 45.f);
+            this->put(SPEEDS[1].id, 3, 45.f);
         }
         m_col = 10;
     }
@@ -256,7 +262,7 @@ public:
         this->put(lookup(MODES, "robot"), m_col, 45.f);
         m_col += this->scaled(5);
         for (int h : heights) {
-            h = std::clamp(h, 0, 3);
+            h = std::clamp(h, 0, 2);
             if (h == 0) {
                 this->floorSpikes(0, this->scaled(2));
                 m_col += this->scaled(8);
@@ -274,19 +280,34 @@ public:
 
     // objetos colocados libremente por la IA: [tipo, x, y]
     void custom(matjson::Value const& list) {
-        int width = 0, placed = 0;
+        int width = 0, placed = 0, run = 0, lastSpike = -2;
+        std::set<std::pair<int, int>> used;
+        std::vector<std::tuple<std::string, int, int>> items;
         for (auto const& item : list) {
-            if (++placed > 60 || !item.isArray() || item.size() < 3) continue;
-            auto kind = readString(item[0], "");
-            int x = readInt(item[1], 0, 0, 30);
-            int y = readInt(item[2], 0, 0, 8);
-            if (kind == "block") this->cell(BLOCK, m_col + x, y);
-            else if (kind == "spike") this->cell(SPIKE, m_col + x, y);
-            else if (kind == "spike_down") this->cell(SPIKE, m_col + x, y, 180.f);
-            else continue;
-            width = std::max(width, x + 1);
+            if (items.size() >= 60 || !item.isArray() || item.size() < 3) continue;
+            items.emplace_back(
+                readString(item[0], ""), readInt(item[1], 0, 0, 30), readInt(item[2], 0, 0, 5)
+            );
         }
-        m_col += width;
+        std::sort(items.begin(), items.end(), [](auto const& a, auto const& b) {
+            return std::get<1>(a) < std::get<1>(b);
+        });
+
+        for (auto const& [kind, x, y] : items) {
+            bool spike = kind == "spike" || kind == "spike_down";
+            if (!spike && kind != "block") continue;
+            if (!used.insert({x, y}).second) continue; // sin objetos encimados
+            if (spike && y == 0) {
+                // no mas picos seguidos de los que permite la dificultad
+                run = x == lastSpike + 1 ? run + 1 : 1;
+                lastSpike = x;
+                if (run > m_diff.maxSpikes) continue;
+            }
+            this->cell(spike ? SPIKE : BLOCK, m_col + x, y, kind == "spike_down" ? 180.f : 0.f);
+            width = std::max(width, x + 1);
+            placed++;
+        }
+        if (placed) m_col += width;
     }
 };
 
@@ -299,8 +320,9 @@ std::vector<int> readInts(matjson::Value const& list, size_t limit) {
     return out;
 }
 
-int buildLayout(LevelEditorLayer* editor, matjson::Value const& plan) {
-    Builder b(editor, difficultyFrom(readString(plan["difficulty"], "normal")));
+int buildLayout(LevelEditorLayer* editor, matjson::Value const& plan, std::string const& difficulty) {
+    lastLayout.clear();
+    Builder b(editor, difficultyFrom(difficulty));
     int used = 0;
 
     for (auto const& seg : plan["segments"]) {
@@ -318,7 +340,7 @@ int buildLayout(LevelEditorLayer* editor, matjson::Value const& plan) {
         else if (type == "custom") b.custom(seg["objects"]);
         else if (type == "robot") {
             auto heights = readInts(seg["heights"], 10);
-            if (heights.empty()) heights = {0, 2, 1, 3};
+            if (heights.empty()) heights = {0, 2, 1, 2};
             b.robot(heights);
         }
         else if (type == "ball" || type == "spider") {
@@ -384,7 +406,7 @@ matjson::Value randomPlan() {
         auto path = matjson::Value::array();
         for (int k = roll(5, 10); k > 0; k--) path.push(roll(0, 5));
         auto heights = matjson::Value::array();
-        for (int k = roll(4, 7); k > 0; k--) heights.push(roll(0, 3));
+        for (int k = roll(4, 7); k > 0; k--) heights.push(roll(0, 2));
         mode["path"] = path;
         mode["heights"] = heights;
         mode["count"] = roll(3, 7);
@@ -392,30 +414,29 @@ matjson::Value randomPlan() {
     }
 
     auto plan = matjson::Value::object();
-    plan["difficulty"] = "normal";
     plan["segments"] = segments;
     return plan;
 }
 
-std::string makePrompt(std::string const& request) {
+std::string makePrompt(std::string const& request, std::string const& difficulty) {
     static std::mt19937 rng(std::random_device{}());
     return fmt::format(
         "You are a creative Geometry Dash layout designer. Answer only with JSON: "
-        "{{\"difficulty\":\"easy|normal|hard\",\"segments\":[...]}}. Segment types:\n"
+        "{{\"segments\":[...]}}. Difficulty: {}. Segment types:\n"
         "speed {{value: \"0.5\"|\"1\"|\"2\"|\"3\"|\"4\"}} (only between cube parts)\n"
         "flat {{length 1-20}}; spike {{count 1-3}}; platform {{length 3-10, spiked bool}}; "
         "stairs {{steps 2-4, down bool}}\n"
         "pad {{color: yellow|pink|red|blue|spider}}\n"
         "orb {{color: yellow|pink|red|blue|green|black|dash|magenta_dash|spider}}\n"
-        "custom {{objects: [[\"block\"|\"spike\"|\"spike_down\", x 0-30, y 0-8], ...]}} "
+        "custom {{objects: [[\"block\"|\"spike\"|\"spike_down\", x 0-30, y 0-5], ...]}} "
         "your own original cube structure; y=0 is on the ground, a cube jumps 2 blocks high "
         "and 4 long, so keep it passable\n"
         "ship, ufo, wave, swing {{path: 4-20 integers 0-5, corridor floor height}}\n"
-        "ball, spider {{count 2-10}}; robot {{heights: 3-10 integers 0-3}}\n"
+        "ball, spider {{count 2-10}}; robot {{heights: 3-10 integers 0-2}}\n"
         "Rules: use 30 to 70 segments; use every vehicle, pad, orb and speed unless the request "
         "says otherwise; never repeat the same segment twice in a row; include at least 6 "
         "different custom structures.\nVariation seed: {}\nRequest (may be in Spanish): {}",
-        rng(), request
+        difficulty, rng(), request
     );
 }
 
@@ -425,35 +446,72 @@ class AutoLayoutPopup : public Popup {
     CCLabelBMFont* m_status = nullptr;
     async::TaskHolder<web::WebResponse> m_request;
     bool m_busy = false;
+    ButtonSprite* m_difficultyLabel = nullptr;
     std::vector<std::string> m_models;
     size_t m_attempt = 0;
     std::string m_prompt;
 
     bool setup(LevelEditorLayer* editor) {
-        if (!Popup::init(360.f, 200.f)) return false;
+        if (!Popup::init(360.f, 230.f)) return false;
         m_editor = editor;
         this->setTitle("AutoLayout IA");
 
         m_input = TextInput::create(300.f, "Ej: nivel facil con una parte de nave");
         m_input->setCommonFilter(CommonFilter::Any);
         m_input->setMaxCharCount(300);
-        m_mainLayer->addChildAtPosition(m_input, Anchor::Center, {0.f, 25.f});
+        m_mainLayer->addChildAtPosition(m_input, Anchor::Center, {0.f, 45.f});
 
         m_status = CCLabelBMFont::create("", "bigFont.fnt");
         m_status->setScale(.35f);
-        m_mainLayer->addChildAtPosition(m_status, Anchor::Center, {0.f, -15.f});
+        m_mainLayer->addChildAtPosition(m_status, Anchor::Center, {0.f, 12.f});
 
-        this->addButton("Con IA", -110.f, menu_selector(AutoLayoutPopup::onAI));
-        this->addButton("Aleatorio", 0.f, menu_selector(AutoLayoutPopup::onRandom));
-        this->addButton("Clave", 110.f, menu_selector(AutoLayoutPopup::onSettings));
+        this->addButton("Con IA", -110.f, 65.f, menu_selector(AutoLayoutPopup::onAI));
+        this->addButton("Aleatorio", 0.f, 65.f, menu_selector(AutoLayoutPopup::onRandom));
+        this->addButton("Clave", 110.f, 65.f, menu_selector(AutoLayoutPopup::onSettings));
+        m_difficultyLabel = this->addButton(
+            difficultyName(), -75.f, 30.f, menu_selector(AutoLayoutPopup::onDifficulty)
+        );
+        this->addButton("Borrar ultimo", 75.f, 30.f, menu_selector(AutoLayoutPopup::onDelete));
         return true;
     }
 
-    void addButton(char const* text, float x, SEL_MenuHandler handler) {
+    ButtonSprite* addButton(char const* text, float x, float y, SEL_MenuHandler handler) {
         auto sprite = ButtonSprite::create(text);
-        sprite->setScale(.75f);
+        sprite->setScale(.7f);
         auto button = CCMenuItemSpriteExtra::create(sprite, this, handler);
-        m_buttonMenu->addChildAtPosition(button, Anchor::Bottom, {x, 35.f});
+        m_buttonMenu->addChildAtPosition(button, Anchor::Bottom, {x, y});
+        return sprite;
+    }
+
+    static std::string difficulty() {
+        return Mod::get()->getSavedValue<std::string>("difficulty", "normal");
+    }
+
+    static char const* difficultyName() {
+        auto value = difficulty();
+        return value == "easy" ? "Facil" : value == "hard" ? "Dificil" : "Normal";
+    }
+
+    void onDifficulty(CCObject*) {
+        if (m_busy) return;
+        auto value = difficulty();
+        std::string next = value == "easy" ? "normal" : value == "normal" ? "hard" : "easy";
+        Mod::get()->setSavedValue("difficulty", next);
+        m_difficultyLabel->setString(difficultyName());
+    }
+
+    void onDelete(CCObject*) {
+        if (m_busy) return;
+        m_editor->m_editorUI->deselectAll();
+        int removed = 0;
+        for (auto const& obj : lastLayout) {
+            // solo lo que sigue en este nivel
+            if (!m_editor->m_objects->containsObject(obj.data())) continue;
+            m_editor->removeObject(obj.data(), true);
+            removed++;
+        }
+        lastLayout.clear();
+        this->status(removed ? fmt::format("Borrados {} objetos", removed) : "No hay layout que borrar");
     }
 
     void status(std::string const& text) {
@@ -462,7 +520,7 @@ class AutoLayoutPopup : public Popup {
     }
 
     void finish(matjson::Value const& plan) {
-        int count = buildLayout(m_editor, plan);
+        int count = buildLayout(m_editor, plan, difficulty());
         Notification::create(fmt::format("Layout listo: {} objetos", count), NotificationIcon::Success)->show();
         this->onClose(nullptr);
     }
@@ -494,7 +552,7 @@ class AutoLayoutPopup : public Popup {
             if (m_models.front() != name) m_models.emplace_back(name);
         }
         m_attempt = 0;
-        m_prompt = makePrompt(m_input->getString());
+        m_prompt = makePrompt(m_input->getString(), difficulty());
         m_busy = true;
         this->send();
     }

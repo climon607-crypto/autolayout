@@ -29,8 +29,8 @@ IdTable const MODES = {
 };
 IdTable const PADS = {{"yellow", 35}, {"pink", 140}, {"red", 1332}, {"blue", 67}, {"spider", 3005}};
 IdTable const ORBS = {
-    {"yellow", 36}, {"pink", 141}, {"red", 1333}, {"blue", 84}, {"green", 1022},
-    {"black", 1330}, {"dash", 1704}, {"magenta_dash", 1751}, {"spider", 3004}
+    {"yellow", 36}, {"pink", 141}, {"red", 1333}, {"blue", 84},
+    {"black", 1330}, {"dash", 1704}, {"spider", 3004}
 };
 
 struct Speed { std::string_view name; int id; float factor; };
@@ -74,6 +74,7 @@ class Builder {
     float m_speed = 1.f;
     int m_col = 0;
     Difficulty m_diff;
+    std::mt19937 m_rng{std::random_device{}()};
 
     void put(int id, int col, float y, float rotation = 0.f) {
         // en el editor el suelo esta en y = 90
@@ -96,6 +97,10 @@ class Builder {
 
 public:
     int count = 0;
+
+    int random(int min, int max) {
+        return std::uniform_int_distribution<int>(min, std::max(min, max))(m_rng);
+    }
 
     Builder(LevelEditorLayer* editor, Difficulty diff) : m_editor(editor), m_diff(diff) {
         float maxX = 0.f;
@@ -133,31 +138,73 @@ public:
     void platform(int length, bool spiked) {
         length = this->scaled(length);
         for (int i = 0; i < length; i++) this->cell(BLOCK, m_col + i, 0);
-        if (spiked && length >= 6) this->cell(SPIKE, m_col + length / 2, 1);
+        if (spiked && length >= this->scaled(9)) this->cell(SPIKE, m_col + length / 2 + 1, 1);
         m_col += length;
     }
 
-    // escalera que sube o baja
+    // sube con huecos; baja en escalones pegados para no chocar de lado
     void stairs(int steps, bool down) {
         int width = this->scaled(3);
         int stride = width + this->scaled(2);
-        auto step = [&](int index, int row) {
-            for (int i = 0; i < width; i++) this->cell(BLOCK, m_col + index * stride + i, row);
-        };
-        for (int s = 0; s < steps; s++) step(s, s);
-        // para bajar: sube y despues baja por el otro lado
-        if (down) {
-            for (int s = 0; s < steps - 1; s++) step(steps + s, steps - 2 - s);
-            m_col += (steps - 1) * stride;
+        for (int s = 0; s < steps; s++) {
+            for (int i = 0; i < width; i++) this->cell(BLOCK, m_col + s * stride + i, s);
         }
-        m_col += steps * stride;
+        m_col += (steps - 1) * stride + width;
+        if (down) {
+            for (int row = steps - 2; row >= 0; row--) {
+                for (int i = 0; i < width; i++) this->cell(BLOCK, m_col + i, row);
+                m_col += width;
+            }
+        }
+        m_col += this->scaled(2);
+    }
+
+    // plataformas separadas con picos abajo
+    void islands(int number) {
+        for (int n = 0; n < number; n++) {
+            int width = this->scaled(this->random(2, 4));
+            for (int i = 0; i < width; i++) this->cell(BLOCK, m_col + i, 0);
+            m_col += width;
+            if (n + 1 < number) {
+                int hole = this->scaled(2);
+                this->floorSpikes(0, hole - 1);
+                m_col += hole;
+            }
+        }
+    }
+
+    // picos con separacion variable
+    void rhythm(int number) {
+        for (int n = 0; n < number; n++) {
+            this->spikes(this->random(1, 2));
+            m_col += this->scaled(this->random(m_diff.rest, m_diff.rest + 3));
+        }
+    }
+
+    // techo alto sobre picos sueltos
+    void tunnel(int number) {
+        int spacing = this->scaled(m_diff.rest + 1);
+        int length = 3 + number * spacing;
+        for (int i = 0; i < length; i++) this->cell(BLOCK, m_col + i, 4);
+        for (int n = 0; n < number; n++) this->cell(SPIKE, m_col + 4 + n * spacing, 0);
+        m_col += length;
+    }
+
+    // pad amarillo que lleva a una plataforma alta
+    void ledge(int length) {
+        this->put(lookup(PADS, "yellow"), m_col, 2.f);
+        this->floorSpikes(2, this->scaled(3));
+        int from = this->scaled(4);
+        int to = from + this->scaled(length + 2);
+        for (int i = from; i < to; i++) this->cell(BLOCK, m_col + i, 1);
+        m_col += to + this->scaled(3);
     }
 
     // tramo pegado al techo con gravedad invertida
     void ceilingRun(int trigger, float triggerY, int length) {
         length = this->scaled(length);
         this->put(trigger, m_col, triggerY);
-        for (int i = 1; i < length; i++) this->cell(BLOCK, m_col + i, 4);
+        for (int i = -2; i < length; i++) this->cell(BLOCK, m_col + i, 4);
         this->floorSpikes(3, length - 5);
         this->put(NORMAL_GRAVITY, m_col + length - 1, 75.f);
         m_col += length + 2;
@@ -179,10 +226,10 @@ public:
         int id = lookup(ORBS, color);
         if (!id) id = lookup(ORBS, "yellow");
 
-        if (color == "blue" || color == "green" || color == "spider") {
+        if (color == "blue" || color == "spider") {
             return this->ceilingRun(id, 45.f, 14);
         }
-        if (color == "dash" || color == "magenta_dash") {
+        if (color == "dash") {
             this->put(id, m_col, 60.f);
             int end = this->scaled(7);
             this->floorSpikes(1, end);
@@ -203,10 +250,9 @@ public:
     }
 
     // nave, ufo, wave y swing: pasillo con techo y piso
-    void corridor(int portal, std::vector<int> const& path, bool wave) {
+    void corridor(int portal, std::vector<int> const& path, bool wave, int gap, bool spikes) {
         constexpr int ROWS = 10;
-        int gap = m_diff.gap;
-        int hold = wave ? 1 : this->scaled(3);
+        gap = std::clamp(gap, m_diff.gap, 7);
         auto column = [&](int low, int height) {
             for (int r = 0; r < low; r++) this->cell(BLOCK, m_col, r);
             for (int r = low + height; r < ROWS; r++) this->cell(BLOCK, m_col, r);
@@ -220,11 +266,21 @@ public:
         for (int i = 0; i < 4; i++) column(low, gap);
         for (int target : path) {
             target = std::clamp(target, 0, ROWS - gap - 1);
+            int hold = wave ? 1 : this->scaled(this->random(2, 4));
             do {
                 if (target > low) low++;
                 else if (target < low) low--;
                 for (int i = 0; i < hold; i++) column(low, gap);
             } while (low != target);
+            // tramo recto, a veces con un pico en el piso o el techo
+            int straight = this->scaled(this->random(1, 4));
+            for (int i = 0; i < straight; i++) {
+                if (spikes && !wave && gap >= 5 && straight >= 3 && i == 1) {
+                    bool top = this->random(0, 1) == 1;
+                    this->cell(SPIKE, m_col, top ? low + gap - 1 : low, top ? 180.f : 0.f);
+                }
+                column(low, gap);
+            }
         }
         while (low > 0) {
             low--;
@@ -239,14 +295,19 @@ public:
     // bola y arana: alternar entre piso y techo
     void surfaces(int portal, int hazards) {
         this->put(portal, m_col, 45.f);
-        int spacing = this->scaled(7);
-        int length = 6 + hazards * spacing + 6;
+        std::vector<int> cols;
+        int col = 8;
+        for (int h = 0; h < hazards; h++) {
+            cols.push_back(col);
+            col += this->scaled(this->random(7, 11));
+        }
+        int length = col + 5;
         for (int i = 2; i < length; i++) this->cell(BLOCK, m_col + i, 6);
         for (int h = 0; h < hazards; h++) {
-            int col = m_col + 8 + h * spacing;
             bool top = h % 2 == 1;
-            for (int i = 0; i < 2; i++) {
-                this->cell(SPIKE, col + i, top ? 5 : 0, top ? 180.f : 0.f);
+            int width = this->random(1, m_diff.maxSpikes);
+            for (int i = 0; i < width; i++) {
+                this->cell(SPIKE, m_col + cols[h] + i, top ? 5 : 0, top ? 180.f : 0.f);
             }
         }
         m_col += length;
@@ -278,37 +339,6 @@ public:
         m_col += 4;
     }
 
-    // objetos colocados libremente por la IA: [tipo, x, y]
-    void custom(matjson::Value const& list) {
-        int width = 0, placed = 0, run = 0, lastSpike = -2;
-        std::set<std::pair<int, int>> used;
-        std::vector<std::tuple<std::string, int, int>> items;
-        for (auto const& item : list) {
-            if (items.size() >= 60 || !item.isArray() || item.size() < 3) continue;
-            items.emplace_back(
-                readString(item[0], ""), readInt(item[1], 0, 0, 30), readInt(item[2], 0, 0, 5)
-            );
-        }
-        std::sort(items.begin(), items.end(), [](auto const& a, auto const& b) {
-            return std::get<1>(a) < std::get<1>(b);
-        });
-
-        for (auto const& [kind, x, y] : items) {
-            bool spike = kind == "spike" || kind == "spike_down";
-            if (!spike && kind != "block") continue;
-            if (!used.insert({x, y}).second) continue; // sin objetos encimados
-            if (spike && y == 0) {
-                // no mas picos seguidos de los que permite la dificultad
-                run = x == lastSpike + 1 ? run + 1 : 1;
-                lastSpike = x;
-                if (run > m_diff.maxSpikes) continue;
-            }
-            this->cell(spike ? SPIKE : BLOCK, m_col + x, y, kind == "spike_down" ? 180.f : 0.f);
-            width = std::max(width, x + 1);
-            placed++;
-        }
-        if (placed) m_col += width;
-    }
 };
 
 std::vector<int> readInts(matjson::Value const& list, size_t limit) {
@@ -323,33 +353,58 @@ std::vector<int> readInts(matjson::Value const& list, size_t limit) {
 int buildLayout(LevelEditorLayer* editor, matjson::Value const& plan, std::string const& difficulty) {
     lastLayout.clear();
     Builder b(editor, difficultyFrom(difficulty));
-    int used = 0;
 
+    std::vector<matjson::Value> segments;
     for (auto const& seg : plan["segments"]) {
-        if (++used > 90) break;
+        if (segments.size() >= 90) break;
+        segments.push_back(seg);
+    }
+
+    for (size_t i = 0; i < segments.size(); i++) {
+        auto const& seg = segments[i];
         auto type = readString(seg["type"], "");
 
         if (type == "flat") { b.flat(readInt(seg["length"], 4, 1, 20)); continue; }
         if (type == "speed") { b.speed(readString(seg["value"], "1")); continue; }
 
         if (type == "spike") b.spikes(readInt(seg["count"], 1, 1, 3));
-        else if (type == "platform") b.platform(readInt(seg["length"], 4, 3, 10), seg["spiked"].asBool().unwrapOr(false));
+        else if (type == "platform") b.platform(readInt(seg["length"], 4, 3, 12), seg["spiked"].asBool().unwrapOr(false));
         else if (type == "stairs") b.stairs(readInt(seg["steps"], 3, 2, 4), seg["down"].asBool().unwrapOr(false));
+        else if (type == "islands") b.islands(readInt(seg["count"], 3, 2, 6));
+        else if (type == "rhythm") b.rhythm(readInt(seg["count"], 3, 2, 8));
+        else if (type == "tunnel") b.tunnel(readInt(seg["count"], 3, 1, 6));
+        else if (type == "ledge") b.ledge(readInt(seg["length"], 5, 3, 10));
         else if (type == "pad") b.pad(readString(seg["color"], "yellow"));
         else if (type == "orb") b.orb(readString(seg["color"], "yellow"));
-        else if (type == "custom") b.custom(seg["objects"]);
         else if (type == "robot") {
-            auto heights = readInts(seg["heights"], 10);
-            if (heights.empty()) heights = {0, 2, 1, 2};
+            auto heights = readInts(seg["heights"], 30);
+            if (heights.empty()) {
+                for (int k = b.random(3, 7); k > 0; k--) heights.push_back(b.random(0, 2));
+            }
             b.robot(heights);
         }
-        else if (type == "ball" || type == "spider") {
-            b.surfaces(lookup(MODES, type), readInt(seg["count"], 4, 2, 10));
-        }
         else if (lookup(MODES, type)) {
+            // juntar tramos seguidos del mismo vehiculo
             auto path = readInts(seg["path"], 20);
-            if (path.empty()) path = {2, 4, 1, 3};
-            b.corridor(lookup(MODES, type), path, type == "wave");
+            int hazards = readInt(seg["count"], 4, 2, 10);
+            while (i + 1 < segments.size() && readString(segments[i + 1]["type"], "") == type) {
+                auto const& next = segments[++i];
+                auto more = readInts(next["path"], 20);
+                path.insert(path.end(), more.begin(), more.end());
+                hazards += readInt(next["count"], 4, 2, 10);
+            }
+            if (type == "ball" || type == "spider") {
+                b.surfaces(lookup(MODES, type), std::min(hazards, 40));
+            }
+            else {
+                if (path.empty()) {
+                    for (int k = b.random(5, 10); k > 0; k--) path.push_back(b.random(0, 5));
+                }
+                b.corridor(
+                    lookup(MODES, type), path, type == "wave",
+                    readInt(seg["gap"], b.random(4, 6), 4, 7), seg["spikes"].asBool().unwrapOr(true)
+                );
+            }
         }
         else continue;
 
@@ -364,52 +419,53 @@ matjson::Value randomPlan() {
         return std::uniform_int_distribution<int>(min, max)(rng);
     };
     auto segments = matjson::Value::array();
-    auto add = [&](std::string const& type) {
-        auto seg = matjson::Value::object();
-        seg["type"] = type;
-        return seg;
+
+    std::vector<std::string> modes, bag;
+    for (auto const& [name, id] : MODES) modes.emplace_back(name);
+    std::shuffle(modes.begin(), modes.end(), rng);
+    int vehicles = roll(4, static_cast<int>(modes.size()));
+
+    std::string last;
+    // saca de la bolsa sin repetir hasta vaciarla
+    auto take = [&]() {
+        if (bag.empty()) {
+            for (auto const& [name, id] : PADS) bag.push_back("pad:" + std::string(name));
+            for (auto const& [name, id] : ORBS) bag.push_back("orb:" + std::string(name));
+            for (auto name : {"spike", "platform", "stairs", "islands", "rhythm", "tunnel", "ledge",
+                              "islands", "rhythm", "stairs"}) {
+                bag.emplace_back(name);
+            }
+            std::shuffle(bag.begin(), bag.end(), rng);
+        }
+        if (bag.size() > 1 && bag.back() == last) std::swap(bag.back(), bag.front());
+        last = bag.back();
+        bag.pop_back();
+        return last;
     };
 
-    // cada bolsa se baraja para que salga todo sin repetir
-    std::vector<std::string> modes, cube;
-    for (auto const& [name, id] : MODES) modes.emplace_back(name);
-    for (auto const& [name, id] : PADS) cube.push_back("pad:" + std::string(name));
-    for (auto const& [name, id] : ORBS) cube.push_back("orb:" + std::string(name));
-    for (auto name : {"spike", "spike", "spike", "platform", "platform", "stairs", "stairs"}) {
-        cube.emplace_back(name);
-    }
-    std::vector<int> speeds = {0, 1, 2, 3, 4};
-    std::shuffle(modes.begin(), modes.end(), rng);
-    std::shuffle(cube.begin(), cube.end(), rng);
-    std::shuffle(speeds.begin(), speeds.end(), rng);
-
-    size_t next = 0;
-    for (size_t m = 0; m < modes.size(); m++) {
-        auto speed = add("speed");
-        speed["value"] = std::string(SPEEDS[speeds[m % speeds.size()]].name);
+    for (int m = 0; m < vehicles; m++) {
+        auto speed = matjson::Value::object();
+        speed["type"] = "speed";
+        speed["value"] = std::string(SPEEDS[roll(0, 4)].name);
         segments.push(speed);
 
-        for (int i = 0; i < 3; i++) {
-            auto name = cube[next++ % cube.size()];
+        for (int i = roll(1, 5); i > 0; i--) {
+            auto name = take();
             auto split = name.find(':');
-            auto seg = add(name.substr(0, split));
+            auto seg = matjson::Value::object();
+            seg["type"] = name.substr(0, split);
             if (split != std::string::npos) seg["color"] = name.substr(split + 1);
-            seg["count"] = roll(1, 3);
-            seg["length"] = roll(3, 9);
+            seg["count"] = roll(2, 5);
+            seg["length"] = roll(3, 11);
             seg["steps"] = roll(2, 4);
             seg["spiked"] = roll(0, 1) == 1;
             seg["down"] = roll(0, 1) == 1;
             segments.push(seg);
         }
 
-        auto mode = add(modes[m]);
-        auto path = matjson::Value::array();
-        for (int k = roll(5, 10); k > 0; k--) path.push(roll(0, 5));
-        auto heights = matjson::Value::array();
-        for (int k = roll(4, 7); k > 0; k--) heights.push(roll(0, 2));
-        mode["path"] = path;
-        mode["heights"] = heights;
-        mode["count"] = roll(3, 7);
+        auto mode = matjson::Value::object();
+        mode["type"] = modes[m];
+        mode["count"] = roll(3, 8);
         segments.push(mode);
     }
 
@@ -418,25 +474,31 @@ matjson::Value randomPlan() {
     return plan;
 }
 
+char const* SYSTEM_PROMPT = R"(You turn a player's request into a Geometry Dash layout plan.
+THE REQUEST COMES FIRST. Do exactly what it says, even if it means using only one vehicle,
+one speed or a few segment types. "only wave" or "solo wave" means every obstacle segment is wave.
+"no orbs" or "sin orbes" means zero orbs. Never add a vehicle, speed, pad or orb the player excluded.
+If the request leaves something open, choose it yourself with lots of variety.
+The player usually writes in Spanish (nave=ship, bola=ball, arana=spider, onda=wave, pinchos/picos=spikes).
+
+Answer only with JSON: {"summary":"one short Spanish sentence saying what you built","segments":[...]}
+Cube segments:
+ spike {count 1-3}; rhythm {count 2-8} spaced spikes; platform {length 3-12, spiked bool};
+ stairs {steps 2-4, down bool}; islands {count 2-6} platforms over spikes; tunnel {count 1-6};
+ ledge {length 3-10} pad up to a high platform; flat {length 1-20};
+ pad {color yellow|pink|red|blue|spider}; orb {color yellow|pink|red|blue|black|dash|spider}
+Vehicles (the portals are added automatically):
+ ship|ufo|wave|swing {path: 4-20 integers 0-5 (corridor floor height; big changes = harder and
+ more zigzag), gap 4-7 (smaller = tighter), spikes bool}
+ ball|spider {count 2-10 hazards}; robot {heights: 3-20 integers 0-2}
+ speed {value "0.5"|"1"|"2"|"3"|"4"} only before a segment, 1 is normal
+Length: short = 10-20 segments, normal = 25-45, long = 50-90.
+Do not repeat identical segments in a row; vary every parameter.)";
+
 std::string makePrompt(std::string const& request, std::string const& difficulty) {
     static std::mt19937 rng(std::random_device{}());
     return fmt::format(
-        "You are a creative Geometry Dash layout designer. Answer only with JSON: "
-        "{{\"segments\":[...]}}. Difficulty: {}. Segment types:\n"
-        "speed {{value: \"0.5\"|\"1\"|\"2\"|\"3\"|\"4\"}} (only between cube parts)\n"
-        "flat {{length 1-20}}; spike {{count 1-3}}; platform {{length 3-10, spiked bool}}; "
-        "stairs {{steps 2-4, down bool}}\n"
-        "pad {{color: yellow|pink|red|blue|spider}}\n"
-        "orb {{color: yellow|pink|red|blue|green|black|dash|magenta_dash|spider}}\n"
-        "custom {{objects: [[\"block\"|\"spike\"|\"spike_down\", x 0-30, y 0-5], ...]}} "
-        "your own original cube structure; y=0 is on the ground, a cube jumps 2 blocks high "
-        "and 4 long, so keep it passable\n"
-        "ship, ufo, wave, swing {{path: 4-20 integers 0-5, corridor floor height}}\n"
-        "ball, spider {{count 2-10}}; robot {{heights: 3-10 integers 0-2}}\n"
-        "Rules: use 30 to 70 segments; use every vehicle, pad, orb and speed unless the request "
-        "says otherwise; never repeat the same segment twice in a row; include at least 6 "
-        "different custom structures.\nVariation seed: {}\nRequest (may be in Spanish): {}",
-        difficulty, rng(), request
+        "Request: {}\nDifficulty selected: {}\nVariation seed: {}", request, difficulty, rng()
     );
 }
 
@@ -522,7 +584,11 @@ class AutoLayoutPopup : public Popup {
     void finish(matjson::Value const& plan) {
         int count = buildLayout(m_editor, plan, difficulty());
         Notification::create(fmt::format("Layout listo: {} objetos", count), NotificationIcon::Success)->show();
+        auto summary = readString(plan["summary"], "");
         this->onClose(nullptr);
+        if (!summary.empty()) {
+            FLAlertLayer::create("La IA hizo", summary.substr(0, 250), "OK")->show();
+        }
     }
 
     void onSettings(CCObject*) {
@@ -568,7 +634,14 @@ class AutoLayoutPopup : public Popup {
         contents.push(content);
         auto config = matjson::Value::object();
         config["responseMimeType"] = "application/json";
+        auto rules = matjson::Value::object();
+        rules["text"] = SYSTEM_PROMPT;
+        auto rulesParts = matjson::Value::array();
+        rulesParts.push(rules);
+        auto system = matjson::Value::object();
+        system["parts"] = rulesParts;
         auto body = matjson::Value::object();
+        body["systemInstruction"] = system;
         body["contents"] = contents;
         body["generationConfig"] = config;
 

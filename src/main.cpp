@@ -273,7 +273,7 @@ class AutoLayoutPopup : public Popup {
         auto request = web::WebRequest();
         request.header("x-goog-api-key", key);
         request.bodyJSON(body);
-        request.timeout(std::chrono::seconds(60));
+        request.timeout(asp::Duration::fromSecs(60));
 
         m_busy = true;
         this->status("Pensando...");
